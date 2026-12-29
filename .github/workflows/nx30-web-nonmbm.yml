@@ -49,22 +49,38 @@ jobs:
           grep -Fx 'CONFIG_MTDIDS_DEFAULT="spi-nand0=spi-nand0"' "$cfg"
           grep -F '65536k(ubi)' "$cfg"
           if grep -Eq '^CONFIG_ENABLE_NAND_NMBM=y|^CONFIG_MEDIATEK_MULTI_MTD_LAYOUT=y' "$cfg"; then exit 1; fi
-          dtc -I dtb -O dts uboot-mtk-20250711/u-boot.dtb > nx30-built.dts
-          grep -E 'spi-tx-bus-width.*<0x0?4>' nx30-built.dts
-          grep -E 'spi-rx-bus-width.*<0x0?4>' nx30-built.dts
           fip=$(find output -maxdepth 1 -name '*h3c_magic-nx30-pro*nonmbm*.bin' -print -quit)
           test -n "$fip"
           mkdir artifact
           cp "$fip" artifact/nx30-pro-web-nonmbm-candidate.fip
           cp "$cfg" artifact/nx30-pro-web-nonmbm.config
-          cp nx30-built.dts artifact/
           python3 - <<'PY'
           from pathlib import Path
           data = Path('artifact/nx30-pro-web-nonmbm-candidate.fip').read_bytes()
           assert data[:4] == bytes.fromhex('010064aa')
           assert len(data) <= 2097152
           print('FIP size:', len(data))
+          import re
+          import struct
+          blobs = []
+          for match in re.finditer(bytes.fromhex('d00dfeed'), data):
+              offset = match.start()
+              if offset + 40 > len(data):
+                  continue
+              h = struct.unpack_from('>10I', data, offset)
+              total, struct_off, strings_off = h[1:4]
+              version, lastcompat, strings_size, struct_size = h[5:7] + h[8:10]
+              if not (40 <= total <= len(data) - offset and 16 <= version <= 17 and lastcompat <= version and 40 <= struct_off < total and 40 <= strings_off < total and struct_off + struct_size <= total and strings_off + strings_size <= total):
+                  continue
+              blob = data[offset:offset + total]
+              if b'mt7981-h3c_magic-nx30-pro\x00' in blob:
+                  blobs.append(blob)
+          assert len(blobs) == 1, f'Expected one NX30 Pro device tree, got {len(blobs)}'
+          Path('artifact/nx30-built.dtb').write_bytes(blobs[0])
           PY
+          dtc -I dtb -O dts artifact/nx30-built.dtb > artifact/nx30-built.dts
+          grep -E 'spi-tx-bus-width.*<0x0?4>' artifact/nx30-built.dts
+          grep -E 'spi-rx-bus-width.*<0x0?4>' artifact/nx30-built.dts
           (cd artifact && sha256sum * > SHA256SUMS && cat SHA256SUMS)
       - name: Upload candidate
         uses: actions/upload-artifact@v4
