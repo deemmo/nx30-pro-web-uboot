@@ -5,7 +5,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     timeout-minutes: 40
     steps:
       - name: Checkout pinned upstream
@@ -38,7 +38,7 @@ jobs:
           PY
       - name: Build fixed layout FIP
         run: |
-          SOC=mt7981 BOARD=h3c_magic-nx30-pro VERSION=SP2 VARIANT=nonmbm FIXED_MTDPARTS=1 MULTI_LAYOUT=0 COPY_BL2=0 FSTHEME=bootstrap bash build.sh
+          SOC=mt7981 BOARD=h3c_magic-nx30-pro VERSION=2025 VARIANT=nonmbm FIXED_MTDPARTS=1 MULTI_LAYOUT=0 COPY_BL2=0 FSTHEME=bootstrap bash build.sh
       - name: Verify build configuration and package
         run: |
           set -euo pipefail
