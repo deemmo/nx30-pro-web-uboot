@@ -1,0 +1,75 @@
+name: NX30 Pro web U-Boot - NONMBM
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - name: Checkout pinned upstream
+        uses: actions/checkout@v4
+        with:
+          ref: 66710be634c8e009a47e615fb12d75f55c4d9d60
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu build-essential flex bison libssl-dev device-tree-compiler python3-pyelftools swig bc
+      - name: Configure NX30 Pro raw NAND and quad SPI
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          path = Path('uboot-mtk-20250711/arch/arm/dts/mt7981-h3c_magic-nx30-pro.dts')
+          source = path.read_text()
+          anchor = '\t\tspi-max-frequency = <52000000>;'
+          assert source.count(anchor) == 1
+          source = source.replace(anchor, anchor + '\n\t\tspi-tx-bus-width = <4>;\n\t\tspi-rx-bus-width = <4>;')
+          source, count = re.subn(r'\n\t\tlayout@1 \{[^}]+\};\n', '\n', source, count=1)
+          assert count == 1
+          source = source.replace('nmbm0', 'spi-nand0')
+          assert '65536k(ubi)' in source and '112M(ubi)' not in source
+          path.write_text(source)
+          PY
+      - name: Build fixed layout FIP
+        run: |
+          SOC=mt7981 BOARD=h3c_magic-nx30-pro VERSION=SP2 VARIANT=nonmbm FIXED_MTDPARTS=1 MULTI_LAYOUT=0 COPY_BL2=0 FSTHEME=bootstrap bash build.sh
+      - name: Verify build configuration and package
+        run: |
+          set -euo pipefail
+          cfg=uboot-mtk-20250711/.config
+          grep -Fx 'CONFIG_MTK_WEB_FAILSAFE=y' "$cfg"
+          grep -Fx 'CONFIG_MTK_UBI_SUPPORT=y' "$cfg"
+          grep -Fx 'CONFIG_MTK_FIXED_MTD_MTDPARTS=y' "$cfg"
+          grep -Fx 'CONFIG_MTDIDS_DEFAULT="spi-nand0=spi-nand0"' "$cfg"
+          grep -F '65536k(ubi)' "$cfg"
+          if grep -Eq '^CONFIG_ENABLE_NAND_NMBM=y|^CONFIG_MEDIATEK_MULTI_MTD_LAYOUT=y' "$cfg"; then exit 1; fi
+          dtc -I dtb -O dts uboot-mtk-20250711/u-boot.dtb > nx30-built.dts
+          grep -E 'spi-tx-bus-width.*<0x0?4>' nx30-built.dts
+          grep -E 'spi-rx-bus-width.*<0x0?4>' nx30-built.dts
+          fip=$(find output -maxdepth 1 -name '*h3c_magic-nx30-pro*nonmbm*.bin' -print -quit)
+          test -n "$fip"
+          mkdir artifact
+          cp "$fip" artifact/nx30-pro-web-nonmbm-candidate.fip
+          cp "$cfg" artifact/nx30-pro-web-nonmbm.config
+          cp nx30-built.dts artifact/
+          python3 - <<'PY'
+          from pathlib import Path
+          data = Path('artifact/nx30-pro-web-nonmbm-candidate.fip').read_bytes()
+          assert data[:4] == bytes.fromhex('010064aa')
+          assert len(data) <= 2097152
+          print('FIP size:', len(data))
+          PY
+          (cd artifact && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - name: Upload candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: nx30-pro-web-nonmbm-candidate
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 30
